@@ -21,12 +21,28 @@ import re
 from pathlib import Path
 
 RELATION = "carried_in"
-CSV_COLUMNS = ["dbc_signal", "message", "frame_id", "direction", "config_index", "config_comment", "config_file",
+CSV_COLUMNS = ["dbc_signal", "network", "message", "frame_id", "direction", "config_index", "config_comment", "config_file",
                "config_line", "getter", "getter_file", "getter_line", "variable", "variable_file", "status"]
 
 
 def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (name or "").casefold())
+
+
+def _pick(cands: list, direction: str, hint: str) -> tuple:
+    """Several DBC signals have the same name (same signal on several networks). Narrow down: first the ones that are
+    received (RX table) / sent (TX) by the ECU, then the ones whose message name occurs in the table row (hint).
+    -> (candidates, reason or "")."""
+    why = []
+    if len(cands) > 1:
+        d = [c for c in cands if (c.get("metadata") or {}).get("direction") == direction]
+        if d and len(d) < len(cands):
+            cands, why = d, why + [direction]
+    if len(cands) > 1 and hint:
+        h = [c for c in cands if _norm((c.get("metadata") or {}).get("message")) and _norm((c.get("metadata") or {}).get("message")) in hint]
+        if h and len(h) < len(cands):
+            cands, why = h, why + ["message in row"]
+    return cands, "+".join(why)
 
 
 def join_can(nodes: list, edges: list, rows: list, calls: list, source_file: str = "") -> dict:
@@ -82,15 +98,19 @@ def join_can(nodes: list, edges: list, rows: list, calls: list, source_file: str
         if not cands:
             diag["rows_not_in_dbc"].append({"at": where, "index": r["index"], "comment": r["name"]})
             continue
+        cands, picked = _pick(cands, "RX", _norm(r.get("hint", "")))
         if len(cands) > 1:
-            diag["ambiguous_dbc_name"].append({"comment": r["name"], "messages": [c["metadata"].get("message") for c in cands]})
+            diag["ambiguous_dbc_name"].append({"comment": r["name"], "at": where,
+                                               "networks": [f"{(c['metadata'] or {}).get('dbc')}/{(c['metadata'] or {}).get('message')}" for c in cands]})
             status = "ambiguous"
+        elif picked:
+            status += "+" + picked
         gcalls = calls_by_idx.get((r.get("src", ""), r["index"]), [])
         if not gcalls:
             diag["rows_without_getter"].append({"at": where, "index": r["index"], "comment": r["name"]})
         for sg in cands:
             m = sg.get("metadata") or {}
-            base = {"dbc_signal": sg["label"], "message": m.get("message"), "frame_id": m.get("frame_id"),
+            base = {"dbc_signal": sg["label"], "network": m.get("dbc", ""), "message": m.get("message"), "frame_id": m.get("frame_id"),
                     "direction": m.get("direction", ""), "config_index": r["index"], "config_comment": r["name"],
                     "config_file": r["file"], "config_line": r["line"]}
             if not gcalls:
@@ -142,7 +162,7 @@ def write_outputs(result: dict, out_dir) -> tuple:
     return cp, jp
 
 
-TX_COLUMNS = ["dbc_signal", "message", "frame_id", "direction", "function", "macro", "file", "line", "sources", "constant", "status"]
+TX_COLUMNS = ["dbc_signal", "network", "message", "frame_id", "direction", "function", "macro", "file", "line", "sources", "constant", "status"]
 
 
 def join_can_tx(nodes: list, edges: list, tx: list, out_dir=None) -> dict:
@@ -169,6 +189,7 @@ def join_can_tx(nodes: list, edges: list, tx: list, out_dir=None) -> dict:
         fn = by_id.get(t["function"])
         cands = by_name.get(t["label"]) or by_norm.get(_norm(t["label"])) or []
         exact = bool(by_name.get(t["label"]))
+        cands, _picked = _pick(cands, "TX", "")
         if fn is None:
             continue
         if not cands:
@@ -181,7 +202,7 @@ def join_can_tx(nodes: list, edges: list, tx: list, out_dir=None) -> dict:
         for sg in cands:
             m = sg.get("metadata") or {}
             linked.add(sg["id"])
-            rows.append({"dbc_signal": sg["label"], "message": m.get("message"), "frame_id": m.get("frame_id"),
+            rows.append({"dbc_signal": sg["label"], "network": m.get("dbc", ""), "message": m.get("message"), "frame_id": m.get("frame_id"),
                          "direction": m.get("direction", ""), "function": fn.get("label"), "macro": t["macro"],
                          "file": t["file"], "line": min(t["lines"]), "sources": " ".join(by_id[v].get("label", "") for v in srcs),
                          "constant": " ".join(t["constants"]), "status": status})

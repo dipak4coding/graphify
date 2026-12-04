@@ -902,7 +902,8 @@ class ClangExtractor:
                     idx = self._const_int(kids[0]) if kids else None
                     name = self._trailing_comment(lines, row.extent.start.line, row.extent.end.line, row.extent.end.column)
                     first = " ".join(t.spelling for t in kids[0].get_tokens()) if kids else ""
-                    self.can_rows.append({"index": idx, "first": first, "name": name, "file": self.sf(sfile),
+                    hint = re.sub(r"[^a-z0-9]+", "", " ".join(t.spelling for t in row.get_tokens()).casefold())
+                    self.can_rows.append({"index": idx, "first": first, "name": name, "file": self.sf(sfile), "hint": hint,
                                           "line": row.extent.start.line})
             elif top.kind == K.FUNCTION_DECL and top.spelling == reader and top.is_definition():
                 self._can_getters(top, sfile)
@@ -1003,7 +1004,8 @@ class ClangExtractor:
         info["comment_style"] = style
         for k, (_a, _z, ln) in enumerate(els):
             name = after[k] if style == "after" else front[k]
-            self.can_rows.append({"index": k, "first": "", "name": name, "file": self.sf(sfile), "line": ln, "src": "sok"})
+            hint = re.sub(r"[^a-z0-9]+", "", text[_a:_z].casefold())
+            self.can_rows.append({"index": k, "first": "", "name": name, "file": self.sf(sfile), "line": ln, "src": "sok", "hint": hint})
             if not name:
                 info["skipped"].append({"line": ln, "why": f"element {k}: no comment {style} it"})
             elif len(info["sample"]) < 4:
@@ -2393,6 +2395,29 @@ def _write_report(root: Path, cfg: ClangConfig, ex, stats: dict, c_files: list) 
         return None
 
 
+def _dbc_files(cfg) -> list:
+    """`dbc` may be one file, a folder (every .dbc in it), a glob pattern, or several of these separated by `;` or `,`."""
+    import glob as _glob
+    out: list = []
+    for tok in re.split(r"[;,]", str(cfg.dbc or "")):
+        tok = tok.strip()
+        if not tok:
+            continue
+        p = cfg.resolve(tok)
+        if p is None:
+            continue
+        if p.is_dir():
+            found = sorted((f for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".dbc"), key=lambda f: f.name.lower())
+        elif p.is_file():
+            found = [p]
+        else:
+            found = sorted(Path(g) for g in _glob.glob(str(p)) if Path(g).is_file())
+        for f in found:
+            if f not in out:
+                out.append(f)
+    return out
+
+
 def _apply_sok_offset(ex, cfg) -> None:
     """The enum of Sic_Data_CfgSokSigU8_ci is the element number of SokSig_Data_CfgSig_ci. Usually it equals the position
     (0, 1, 2 ...); when the enum starts at 1 (0 = "no signal") it is position + 1. auto: offset 1 when the map has no enum 0
@@ -2548,28 +2573,60 @@ def run_clang_pass(paths, root, all_nodes: list, all_edges: list):
             if stats["a2l"].get("unmatched_a2l"):
                 LOG.debug("A2L characteristics NOT matched by any code symbol: %s", stats["a2l"]["unmatched_a2l"])
 
-    dbc_path = cfg.resolve(cfg.dbc)
-    if dbc_path is not None:
-        if not dbc_path.is_file():
-            _warn_once("nodbc", f"DBC file not found: {dbc_path}")
-            LOG.error("DBC file not found: %s", dbc_path)
-        else:
+    dbc_files = _dbc_files(cfg)
+    if cfg.dbc and not dbc_files:
+        _warn_once("nodbc", f"DBC file(s) not found: {cfg.dbc}")
+        LOG.error("DBC file(s) not found: %s", cfg.dbc)
+    if dbc_files:
+        if True:
             try:
                 from graphify.extractors.dbc import join_dbc, scan_dbc
-                try:
-                    rel = dbc_path.resolve().relative_to(root).as_posix()
-                except ValueError:
-                    rel = str(dbc_path.resolve())
-                ecu = "" if cfg.dbc_node in ("", "*") else cfg.dbc_node
-                dbc_parsed = scan_dbc(str(dbc_path), ecu)
-                if ecu and ecu not in dbc_parsed["nodes"]:
-                    _warn_once("dbcnode", f"DBC: ECU '{ecu}' not in the DBC (nodes: {', '.join(dbc_parsed['nodes'][:12])}); whole bus is used")
-                    dbc_parsed["node"] = ecu = ""
-                stats["dbc"] = join_dbc(all_nodes, all_edges, dbc_parsed, rel, node_filter=bool(ecu))
-                LOG.info("DBC: %s", {k: v for k, v in stats["dbc"].items() if not isinstance(v, list)})
-                if stats["dbc"]["overlaps"]:
-                    _warn_once("dbcoverlap", f"DBC: {len(stats['dbc']['overlaps'])} overlapping signal(s), e.g. {stats['dbc']['overlaps'][0]}")
-                print(f"[graphify] DBC: {stats['dbc']['messages']} messages, {stats['dbc']['signals']} signals", file=sys.stderr)
+                ecu0 = "" if cfg.dbc_node in ("", "*") else cfg.dbc_node
+                total = {"messages": 0, "signals": 0, "TX": 0, "RX": 0, "unrelated": 0, "overlaps": [], "duplicate_signal_names": [],
+                         "files": [], "failed": []}
+                used_stems: set = set()
+                names_in: dict = {}
+                for dbc_path in dbc_files:
+                    try:
+                        try:
+                            rel = dbc_path.resolve().relative_to(root).as_posix()
+                        except ValueError:
+                            rel = str(dbc_path.resolve())
+                        ecu = ecu0
+                        dbc_parsed = scan_dbc(str(dbc_path), ecu)
+                        if ecu and ecu not in dbc_parsed["nodes"]:
+                            _warn_once("dbcnode_" + dbc_path.name, f"DBC {dbc_path.name}: ECU '{ecu}' not in the DBC (nodes: {', '.join(dbc_parsed['nodes'][:12])}); whole bus is used")
+                            dbc_parsed["node"] = ecu = ""
+                        stem = dbc_path.stem
+                        n = 2
+                        while stem in used_stems:
+                            stem, n = f"{dbc_path.stem}_{n}", n + 1
+                        used_stems.add(stem)
+                        st1 = join_dbc(all_nodes, all_edges, dbc_parsed, rel, node_filter=bool(ecu), stem=stem)
+                    except Exception as exc:     # one broken file must not stop the others
+                        total["failed"].append({"file": dbc_path.name, "error": str(exc)[:200]})
+                        _warn_once("dbcfail_" + dbc_path.name, f"DBC {dbc_path.name} could not be read: {exc}")
+                        continue
+                    for k in ("messages", "signals", "TX", "RX", "unrelated"):
+                        total[k] += st1[k]
+                    total["overlaps"] += [f"{stem}: {o}" for o in st1["overlaps"]]
+                    for nm in {m for ms in dbc_parsed["messages"].values() for m in [s["name"] for s in ms["signals"]]}:
+                        names_in.setdefault(nm, set()).add(stem)
+                    total["files"].append({"file": dbc_path.name, "network": stem, "messages": st1["messages"], "signals": st1["signals"],
+                                           "TX": st1["TX"], "RX": st1["RX"], "unrelated": st1["unrelated"], "overlaps": len(st1["overlaps"])})
+                    total["duplicate_signal_names"] += st1["duplicate_signal_names"]
+                total["same_name_in_several_networks"] = sorted(nm for nm, ss in names_in.items() if len(ss) > 1)[:200]
+                if total["files"]:
+                    stats["dbc"] = total
+                    LOG.info("DBC: %s", {k: v for k, v in total.items() if not isinstance(v, list)})
+                    if total["overlaps"]:
+                        _warn_once("dbcoverlap", f"DBC: {len(total['overlaps'])} overlapping signal(s), e.g. {total['overlaps'][0]}")
+                    for f in total["files"]:
+                        print(f"[graphify] DBC {f['file']}: {f['messages']} messages, {f['signals']} signals (TX {f['TX']}, RX {f['RX']})", file=sys.stderr)
+                    if len(total["files"]) > 1:
+                        print(f"[graphify] DBC total: {total['messages']} messages, {total['signals']} signals in {len(total['files'])} networks"
+                              + (f"; {len(total['same_name_in_several_networks'])} signal name(s) occur in several networks" if total["same_name_in_several_networks"] else ""),
+                              file=sys.stderr)
             except Exception as exc:  # never break the extraction for the CAN step
                 _warn_once("dbcfail", f"DBC step failed: {exc}")
                 LOG.exception("DBC step failed")

@@ -234,8 +234,8 @@ def build_data(res: dict, title: str, dataset: str = "") -> dict:
                 ti.append([idx[v], [tidx[t] for t in wt if t in tidx], [tidx[t] for t in rt if t in tidx]])
     can = res.get("can")
     if can:                                       # compact keys: n name, i id, h hex, l dlc, y cycle, d dir, s senders, t text, g signals
-        can = {"dbc": can["dbc"], "ecu": can["ecu"], "m": [
-            {"n": m["name"], "h": m["hex"], "l": m["dlc"], "y": m["cycle"], "d": m["dir"], "s": m["senders"], "t": m["desc"],
+        can = {"dbc": can["dbc"], "ecu": can["ecu"], "nw": can.get("networks", 1), "m": [
+            {"n": m["name"], "nt": m.get("net", ""), "h": m["hex"], "l": m["dlc"], "y": m["cycle"], "d": m["dir"], "s": m["senders"], "t": m["desc"],
              "a": m["attrs"], "g": [{"n": g["name"], "t": g["desc"], "b": g["start"], "l": g["len"], "o": g["order"],
                                      "sg": g["signed"], "f": g["factor"], "of": g["offset"], "lo": g["min"], "hi": g["max"],
                                      "u": g["unit"], "e": g["enum"], "r": g["rx"], "x": g["mux"],
@@ -382,7 +382,7 @@ function pageHome(){
  const nf=IT.filter(x=>x.t==='f').length,nv=IT.filter(x=>x.t==='v').length,nc=IT.filter(x=>x.t==='c').length;
  main.innerHTML=`<h2>${esc(D.title)}</h2><div class="meta">${nf} functions &middot; ${nv} variables &middot; ${nc} calibrations &middot; ${C.length} components`+(D.dataset?` &middot; values from dataset <code>${esc(D.dataset)}</code>`:'')+`</div>
  <h3>Components</h3>`+table(['Component','Functions','Inputs','Outputs'],C.map((c,k)=>[`<a href="#k/${k}">${esc(c.n)}</a>`,c.f.length,c.in.length,c.out.length]))
- +(D.can?`<h3>CAN</h3><p><a href="#can">${D.can.m.length} messages</a> from <code>${esc(D.can.dbc)}</code>${D.can.ecu?' for the ECU <code>'+esc(D.can.ecu)+'</code>':''}</p>`:'')
+ +(D.can?`<h3>CAN</h3><p><a href="#can">${D.can.m.length} messages</a> from ${D.can.nw>1?D.can.nw+' networks (':''}<code>${esc(D.can.dbc)}</code>${D.can.nw>1?')':''}${D.can.ecu?' for the ECU <code>'+esc(D.can.ecu)+'</code>':''}</p>`:'')
  +(HAS_T?`<h3>Tasks</h3><p><a href="#t">${D.tk.length} tasks</a> with execution order, data order and data between tasks</p>`:'')
  +`<h3>Start points</h3><p class="mut">Functions that no function in the code calls: tasks, init, interrupts, diagnostics - or unused code. Sorted by how much they reach.</p>`
  +table(['Function','Component','Calls','Reaches'],D.sp.slice(0,300).map(([f,n,r])=>[A(f),esc(C[IT[f].c].n),n,r+' functions']))+(D.sp.length>300?`<p class="mut">+${D.sp.length-300} more</p>`:'')}
@@ -412,7 +412,7 @@ function timeline(t){const c=document.getElementById('tlc');if(!c||!t[6]||!t[6].
 function pageCan(){const K=D.can;let h=`<h2>CAN</h2><div class="meta"><span class="tag">DBC</span>${K.m.length} messages &middot; ${K.m.reduce((a,m)=>a+m.g.length,0)} signals from <code>${esc(K.dbc)}</code>`+(K.ecu?` &middot; messages the ECU <code>${esc(K.ecu)}</code> sends (TX) or receives (RX)`:' &middot; whole bus')+`</div>`;
  [['Sent by the ECU (TX)','TX'],['Received by the ECU (RX)','RX'],['Other messages','']].forEach(([t,d])=>{
   const ms=K.m.map((m,k)=>[m,k]).filter(([m])=>(m.d==='TX'||m.d==='RX'?m.d:'')===d);if(!ms.length)return;
-  h+=`<h3>${t}</h3>`+table(['Message','Frame ID','DLC','Cycle [ms]','Sender','Signals','Description'],ms.map(([m,k])=>[`<a href="#m/${k}">${esc(m.n)}</a>`,esc(m.h),m.l,m.y||'-',esc(m.s.join(', ')),m.g.length,esc(m.t||'')]))});
+  h+=`<h3>${t}</h3>`+table(['Message',...(D.can.nw>1?['Network']:[]),'Frame ID','DLC','Cycle [ms]','Sender','Signals','Description'],ms.map(([m,k])=>[`<a href="#m/${k}">${esc(m.n)}</a>`,...(D.can.nw>1?[esc(m.nt||'-')]:[]),esc(m.h),m.l,m.y||'-',esc(m.s.join(', ')),m.g.length,esc(m.t||'')]))});
  main.innerHTML=h}
 function pageSig(k,gi){const m=D.can&&D.can.m[k],g=m&&m.g[gi];if(!g){main.innerHTML='<p>Unknown signal.</p>';return}
  const ks=Object.keys(g.e||{});
@@ -431,7 +431,7 @@ function pageSig(k,gi){const m=D.can&&D.can.m[k],g=m&&m.g[gi];if(!g){main.innerH
    const tr=traceRows(i,4,80);if(tr.length)h+=`<h3>Derived signals (where the value goes after the variable is filled)</h3><p class="mut">Level 1 = computed from the CAN variable, level 2 = computed from level 1, and so on. Plausibility checks, debouncing and filters show up as the functions in the last column.</p>`+table(['Level','Variable','Computed from'].concat(HAS_T?['Timing','Delay so far']:[],['Kind','In function']),tr.map(([l,v,d,s,dl])=>[l,A(v),A(s)].concat(HAS_T?[tmTxt(d),dl]:[],[kindTxt(d),list(d[3],4)])))}});
  main.innerHTML=h}
 function pageMsg(k){const m=D.can.m[k];if(!m){main.innerHTML='<p>Unknown message.</p>';return}
- let h=`<h2>${esc(m.n)}</h2><div class="meta"><span class="tag">CAN message</span><a href="#can">CAN</a> &middot; <code>${esc(m.h)}</code> &middot; DLC ${m.l}`+(m.y?` &middot; ${m.y} ms`:'')+` &middot; sender ${esc(m.s.join(', ')||'-')}`+(m.d==='TX'||m.d==='RX'?` &middot; <b>${m.d}</b> for ${esc(D.can.ecu)}`:'')+`</div>`;
+ let h=`<h2>${esc(m.n)}</h2><div class="meta"><span class="tag">CAN message</span><a href="#can">CAN</a> &middot; ${D.can.nw>1&&m.nt?'network <code>'+esc(m.nt)+'</code> &middot; ':''}<code>${esc(m.h)}</code> &middot; DLC ${m.l}`+(m.y?` &middot; ${m.y} ms`:'')+` &middot; sender ${esc(m.s.join(', ')||'-')}`+(m.d==='TX'||m.d==='RX'?` &middot; <b>${m.d}</b> for ${esc(D.can.ecu)}`:'')+`</div>`;
  if(m.t)h+=`<p>${esc(m.t)}</p>`;
  const at=Object.keys(m.a||{});if(at.length)h+=table(['Attribute','Value'],at.map(q=>[esc(q),esc(m.a[q])]));
  h+=`<h3>Signals (${m.g.length})</h3>`+canSigTable(m)+`<p class="mut">Source: the DBC only. Motorola: the start bit is the MSB.</p>`;main.innerHTML=h}

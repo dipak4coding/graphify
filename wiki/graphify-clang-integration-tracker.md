@@ -752,3 +752,9 @@ Limits: not measured on real kku module; function running several times counts a
 ## 69. Documentation: DBC signal extraction
 
 - `wiki/graphify-dbc-extraction.md` (also in the project as `claude/graphify-dbc-extraction.md`): parse with cantools, bit layout (`bits_of`, Intel / Motorola), TX/RX/- direction, nodes and edges, checks, link to the C mapping, limits.
+
+## 70. Several DBC files (one per network)
+
+- User: different networks, same ECU. `dbc` accepts a file, a folder, a glob or a `;`/`,` list (`_dbc_files`); one broken file is skipped; stems made unique; `join_dbc(..., stem=)`; `dbc` metadata on every message and signal.
+- Matching: `can_map._pick` (RX rows prefer direction RX, TX the TX; then message name contained in the table row `hint`); rest stays ambiguous with `network/message` in the diagnostics. New `network` column in both CSVs; Network column / row in the CAN docs and HTML; same-named messages shown as `Name (network)`.
+- Tests +6 in `test_can_map.py` (28 total). Not verified on real DBCs.

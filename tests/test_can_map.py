@@ -95,7 +95,7 @@ def test_mapping_files_and_diagnostics(proj, monkeypatch):
     assert [g["index"] for g in d["getters_without_row"]] == [77]
     assert data["stats"]["linked_signals"] == 3
     csv = next(proj.glob("**/can_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()
-    assert csv[0].startswith("dbc_signal;message;frame_id") and any(l.startswith("ESP_Mode;ESP_21;1648") for l in csv)
+    assert csv[0].startswith("dbc_signal;network;message;frame_id") and any(l.startswith("ESP_Mode;t;ESP_21;1648") for l in csv)
 
 
 def test_configurable_names(proj, monkeypatch):
@@ -253,7 +253,7 @@ def test_tx_return_macro_links_signal_function_and_sources(proj, monkeypatch):
     d = {x for x in rel("derived_from") if x[0] in ("MO_Torque", "ESP_Speed")}
     assert d == {("MO_Torque", "Soc_Raw"), ("MO_Torque", "Soc_Cal"), ("ESP_Speed", "Soc_Raw")}   # local t and the helper are followed
     csv = next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()
-    assert any(l.startswith("MO_Torque;MO_Msg") and "SocSig_Out" in l for l in csv)
+    assert any(l.startswith("MO_Torque;t;MO_Msg") and "SocSig_Out" in l for l in csv)
     assert any(l.startswith("No_Such_Signal") and l.endswith("not_in_dbc") for l in csv)
 
 
@@ -304,7 +304,7 @@ def test_tx_constant_value_when_no_variable(proj, monkeypatch):
     assert sorted(e["metadata"]["constants"]) == ["16", "5"] and e["metadata"]["lines"]
     line = next(l for l in next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig").splitlines() if l.startswith("ESP_Mode") and "BestConst" in l)
     assert "5 16" in line or "16 5" in line
-    assert not any(l.split(";")[9] for l in next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()[1:] if l.startswith("MO_Torque"))
+    assert not any(l.split(";")[10] for l in next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()[1:] if l.startswith("MO_Torque"))
 
 
 # ---- RX arrays: Sic_Data_CfgSigU8_ci / U16, designated initializers, headers, scan report --------------------
@@ -479,3 +479,132 @@ def test_soksig_table_with_windows_line_endings(proj, monkeypatch):
     body = "// header line\n" * 25 + body.replace("(Sic_Data", "(Sic_Data")
     (proj / "sok.c").write_bytes(body.replace("\n", "\r\n").encode("latin-1"))
     assert _links(*_run_sok(proj)) == {("MO_Torque", "SokVal_Torque"), ("ESP_Speed", "SokVal_Speed"), ("ESP_Mode", "SokVal_Mode")}
+
+
+# ---- several DBC files (one per network), same ECU --------------------------------------------------------
+
+DBC_A = DBC
+DBC_B = '''VERSION ""
+NS_ :
+BS_:
+BU_: GW TCU
+BO_ 500 Chassis_Msg: 8 GW
+ SG_ ESP_Speed : 0|16@1+ (0.1,0) [0|6500] "km/h" TCU
+ SG_ Only_B : 16|8@1+ (1,0) [0|255] "" TCU
+BO_ 600 Gw_Out: 8 TCU
+ SG_ Gw_Sig : 0|8@1+ (1,0) [0|255] "" GW
+'''
+# same signal name ESP_Speed in the TX message of a third network: must not take the RX link
+DBC_C = '''VERSION ""
+NS_ :
+BS_:
+BU_: GW TCU
+BO_ 700 Tcu_Tx: 8 TCU
+ SG_ ESP_Speed : 0|16@1+ (0.1,0) [0|6500] "km/h" GW
+'''
+MULTI_C = '''#define SIC_IDX_V 5
+#define SIC_IDX_ONLY_B 6
+#define MSG_CHASSIS_MSG 2
+#define MSG_ESP_21 1
+typedef struct { unsigned short idx; unsigned char msg; } BilSigCfg_t;
+const BilSigCfg_t BilSig_Data_CfgSig_ci[] =
+{
+  { SIC_IDX_V, MSG_ESP_21 },        // ESP_Speed
+  { SIC_IDX_ONLY_B, MSG_CHASSIS_MSG }, // Only_B
+};
+unsigned short SpeedVar, OnlyBVar;
+void Sic_HolenSignale(void) { Get(SIC_IDX_V, &SpeedVar); Get(SIC_IDX_ONLY_B, &OnlyBVar); }
+'''
+
+
+def _run_multi(proj, dbc, src=MULTI_C):
+    from graphify.extractors import clang_c
+    (proj / "m.c").write_text(src)
+    clang_c.set_runtime_config(extractor="clang", dbc=dbc, dbc_node="TCU")
+    nodes, edges = [], []
+    try:
+        clang_c.run_clang_pass([proj / "m.c"], proj, nodes, edges)
+    finally:
+        clang_c.set_runtime_config()
+    return nodes, edges
+
+
+def test_dbc_folder_loads_every_network(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    d = proj / "dbc"
+    d.mkdir()
+    (d / "powertrain.dbc").write_text(DBC_A)
+    (d / "chassis.dbc").write_text(DBC_B)
+    (d / "notes.txt").write_text("not a dbc")
+    nodes, edges = _run_multi(proj, str(d))
+    msgs = {(n["metadata"]["dbc"], n["label"]) for n in nodes if n.get("type") == "can_message"}
+    assert msgs == {("powertrain", "ESP_21"), ("powertrain", "MO_Msg"), ("chassis", "Chassis_Msg"), ("chassis", "Gw_Out")}
+    assert {n["label"] for n in nodes if n.get("type") == "can_dbc"} == {"powertrain", "chassis"}
+    assert len({n["id"] for n in nodes}) == len(nodes)
+    csv = next(proj.glob("**/can_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()
+    assert any(l.startswith("ESP_Speed;powertrain;ESP_21") for l in csv) and any(l.startswith("Only_B;chassis;Chassis_Msg") for l in csv)
+
+
+def test_same_signal_name_in_two_networks_is_told_apart_by_message_in_the_row(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    (proj / "a.dbc").write_text(DBC_A)
+    (proj / "b.dbc").write_text(DBC_B)
+    nodes, edges = _run_multi(proj, f"{proj / 'a.dbc'};{proj / 'b.dbc'}")        # list separated by ;
+    lab = {n["id"]: n for n in nodes}
+    linked = {(lab[e["source"]]["metadata"]["dbc"], lab[e["source"]]["label"], lab[e["target"]]["label"])
+              for e in edges if e["relation"] == "carried_in"}
+    assert linked == {("a", "ESP_Speed", "SpeedVar"), ("b", "Only_B", "OnlyBVar")}        # MSG_ESP_21 in the row -> network a
+    data = json.loads(next(proj.glob("**/can_mapping.json")).read_text(encoding="utf-8"))
+    assert not data["diagnostics"]["ambiguous_dbc_name"]
+
+
+def test_rx_row_does_not_take_the_tx_signal_of_another_network(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    (proj / "b.dbc").write_text(DBC_B)
+    (proj / "c.dbc").write_text(DBC_C)
+    nodes, edges = _run_multi(proj, f"{proj / 'b.dbc'},{proj / 'c.dbc'}", MULTI_C.replace("MSG_ESP_21", "MSG_NOTHING"))
+    lab = {n["id"]: n for n in nodes}
+    linked = {(lab[e["source"]]["metadata"]["dbc"], lab[e["source"]]["label"]) for e in edges if e["relation"] == "carried_in"}
+    assert linked == {("b", "ESP_Speed"), ("b", "Only_B")}        # c.dbc: TX message of the ECU is not an input
+
+
+def test_unresolved_name_in_two_networks_stays_ambiguous_and_is_reported(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    (proj / "a.dbc").write_text(DBC_A)
+    (proj / "b.dbc").write_text(DBC_B)
+    _run_multi(proj, f"{proj / 'a.dbc'};{proj / 'b.dbc'}", MULTI_C.replace("MSG_ESP_21", "MSG_NOTHING"))
+    data = json.loads(next(proj.glob("**/can_mapping.json")).read_text(encoding="utf-8"))
+    amb = data["diagnostics"]["ambiguous_dbc_name"]
+    assert [a["comment"] for a in amb] == ["ESP_Speed"] and sorted(amb[0]["networks"]) == ["a/ESP_21", "b/Chassis_Msg"]
+
+
+def test_a_broken_dbc_does_not_stop_the_others(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    d = proj / "dbc"
+    d.mkdir()
+    (d / "ok.dbc").write_text(DBC_A)
+    (d / "broken.dbc").write_text("BO_ this is not a dbc ((((")
+    nodes, _edges = _run_multi(proj, str(d))
+    assert {n["label"] for n in nodes if n.get("type") == "can_message"} == {"ESP_21", "MO_Msg"}
+
+
+def test_documents_show_the_network_and_keep_same_named_messages_apart(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    (proj / "a.dbc").write_text(DBC_A)
+    (proj / "b.dbc").write_text(DBC_A.replace("MO_Msg", "MO_Other").replace("1648", "2000").replace("304", "305"))   # ESP_21 on both
+    nodes, edges = _run_multi(proj, f"{proj / 'a.dbc'};{proj / 'b.dbc'}")
+    from graphify import swdoc
+    res = swdoc.build_vault({"nodes": nodes, "edges": edges}, ["."])
+    can = res["can"]
+    assert can["networks"] == 2 and sorted(m["name"] for m in can["messages"]) == ["ESP_21 (a)", "ESP_21 (b)", "MO_Msg", "MO_Other"]
+    notes = swdoc.can_notes(can, res.get("stems"), res.get("cstems"))
+    idx = notes["can/CAN.md"]
+    assert "2 networks" in idx and "| Network |" in idx
+    msg = next(v for k, v in notes.items() if k.startswith("can/messages/") and "ESP_21" in k and "(b)" in v.split("\n")[3] + v)
+    assert "Network (DBC)" in msg
+    import json as _json
+    import re as _re
+    from graphify import swdoc_html
+    html = swdoc_html.render(swdoc_html.build_data(swdoc.build_vault({"nodes": nodes, "edges": edges}, ["."], want_notes=False), "T"))
+    data = _json.loads(_re.search(r'<script id="data" type="application/json">(.*?)</script>', html, _re.S).group(1).replace("<\\/", "</"))
+    assert data["can"]["nw"] == 2 and {m["nt"] for m in data["can"]["m"]} == {"a", "b"}

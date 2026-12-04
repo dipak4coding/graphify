@@ -25,7 +25,7 @@ Options:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--dbc <file>` / `dbc` in the config | none | Path to the CAN matrix. Without it the whole CAN part is skipped. |
+| `--dbc <path>` / `dbc` in the config | none | One `.dbc` file, a **folder** (every `.dbc` in it), a glob pattern, or several of these separated by `;` or `,`. Without it the whole CAN part is skipped. |
 | `--dbc-node <ECU>` / `dbc_node` | `TCU` | ECU whose messages are added. `""` or `*` = the whole bus. |
 
 ## 3. Step 1: parse the file (`scan_dbc`)
@@ -135,7 +135,18 @@ Name matching: exact name first, then a normalised name (case and separators ign
 | Limit | Effect |
 |---|---|
 | The DBC must be readable by `cantools` | A broken file stops the step. |
-| Only one DBC per run | Several matrices need several runs. |
+| Several DBCs are loaded side by side | One file per network, same ECU name in all (`dbc_node`). A broken file is reported and skipped, the others still load. |
 | No ECU selected = whole bus | Direction stays empty and RX signals without a code row are not reported. |
 | Message and signal names are the key | Renamed signals in a new DBC version break the match with the C comments. |
 | Physical layout is not compared with the C table yet | `bits` is prepared for a comparison of start byte / bit / length in `SokSig_Data_CfgSig_ci` against the DBC. |
+
+## 10. Several DBC files (one per network)
+
+| Topic | Behavior |
+|---|---|
+| Input | `--dbc <folder>` or a list (`a.dbc;b.dbc`). The file name (without `.dbc`) is the **network** name. Two files with the same name get `_2`. |
+| Graph | One `can_dbc` node per file. Every message and signal has the metadata `dbc` = network. IDs contain the network, so the same message name on two networks gives two nodes. |
+| Same signal name on several networks | The row of the C table must pick one. Rule 1: RX table rows prefer signals that the ECU **receives** (RX); the TX signal of another network is dropped. Rule 2: if the row text contains the message name (for example `MSG_ESP_21` contains `ESP_21`), that message wins. Otherwise the row is linked to all candidates, status `ambiguous`, and listed in `diagnostics.ambiguous_dbc_name` with `network/message`. |
+| Output | `can_mapping.csv` and `can_tx_mapping.csv` have a `network` column. The scan prints one line per file and a total, and `stats.dbc.files`, `failed` and `same_name_in_several_networks` hold the details. |
+| Docs | The CAN index has a Network column when there is more than one network. Message pages show the network. A message name that exists on two networks is shown as `Name (network)`. |
+| Limit | Rule 2 only works when the message name from the DBC appears in the table row (an index macro like `..._MSG_ESP_21`). With different naming the ambiguous list tells you which rows need a rule. |

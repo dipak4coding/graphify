@@ -103,10 +103,12 @@ def _id_text(m: dict) -> str:
     return f"0x{m['frame_id']:X}" + (" (ext)" if m["extended"] else "")
 
 
-def join_dbc(nodes: list, edges: list, dbc: dict, source_file: str, node_filter: bool = True) -> dict:
+def join_dbc(nodes: list, edges: list, dbc: dict, source_file: str, node_filter: bool = True, stem: str = "") -> dict:
     """Add can_dbc / can_node / can_message / can_signal nodes and edges (in place). Returns statistics.
 
-    With ``dbc["node"]`` set and ``node_filter`` true only messages the ECU sends or receives are added."""
+    With ``dbc["node"]`` set and ``node_filter`` true only messages the ECU sends or receives are added.
+    ``stem`` names the network (default: the file name without extension); every message and signal carries it as ``dbc``,
+    so several DBC files (one per network) can be loaded side by side."""
     ecu_name = dbc.get("node") or ""
     by_id = {n["id"] for n in nodes if n.get("id")}
     seen = {(e.get("source"), e.get("target"), e.get("relation")) for e in edges}
@@ -125,7 +127,7 @@ def join_dbc(nodes: list, edges: list, dbc: dict, source_file: str, node_filter:
             edges.append({"source": a, "target": b, "relation": rel, "confidence": "EXTRACTED",
                           "source_file": source_file, "weight": 1.0, "context": ctx})
 
-    stem = source_file.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    stem = stem or source_file.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
     did = make_id("can", stem)
     add_node({"id": did, "label": stem, "file_type": "document", "type": "can_dbc", "source_file": source_file,
               "metadata": {"source_extractor": "dbc", "node_kind": "CanDbc", "ecu_filter": ecu_name if node_filter else None}})
@@ -149,7 +151,7 @@ def join_dbc(nodes: list, edges: list, dbc: dict, source_file: str, node_filter:
         mid = make_id("can", stem, "msg", mname)
         meta = {"source_extractor": "dbc", "node_kind": "CanMessage", "frame_id": m["frame_id"],
                 "frame_id_hex": _id_text(m), "extended": m["extended"], "dlc": m["dlc"], "senders": m["senders"],
-                "cycle_time_ms": m["cycle_time"], "signal_count": len(m["signals"]), "direction": d, **m.get("attrs", {})}
+                "cycle_time_ms": m["cycle_time"], "signal_count": len(m["signals"]), "direction": d, "dbc": stem, **m.get("attrs", {})}
         node = {"id": mid, "label": mname, "file_type": "document", "type": "can_message", "source_file": source_file,
                 "metadata": meta}
         if m["comment"]:
@@ -178,7 +180,7 @@ def join_dbc(nodes: list, edges: list, dbc: dict, source_file: str, node_filter:
                                  "min": s["min"], "max": s["max"], "unit": s["unit"],
                                  "enum": {str(k): v for k, v in s["choices"].items()},
                                  "receivers": s["receivers"], "multiplex": s["mux"],
-                                 "is_multiplexer": s["is_multiplexer"], "direction": d, **s.get("attrs", {})}}
+                                 "is_multiplexer": s["is_multiplexer"], "direction": d, "dbc": stem, **s.get("attrs", {})}}
             if s["comment"]:
                 node["rationale"] = s["comment"]
             if add_node(node):

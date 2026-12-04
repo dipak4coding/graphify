@@ -986,7 +986,11 @@ def can_data(M: "_Model") -> dict | None:
     if not msgs:
         return None
     ecu = next((M.label(i) for i in M.nodes if M.t(i) == "can_node" and M.meta(i).get("is_selected_node")), "")
-    dbc = next((M.label(i) for i in M.nodes if M.t(i) == "can_dbc"), "")
+    dbcs = sorted({M.label(i) for i in M.nodes if M.t(i) == "can_dbc"}, key=str.lower)
+    dbc = ", ".join(dbcs)
+    taken: dict = {}
+    for m in msgs:
+        taken[M.label(m)] = taken.get(M.label(m), 0) + 1
     out = []
     for m in msgs:
         mm = M.meta(m)
@@ -1024,13 +1028,15 @@ def can_data(M: "_Model") -> dict | None:
                          "enum": sm.get("enum") or {}, "rx": list(sm.get("receivers") or []),
                          "mux": ("selector" if sm.get("is_multiplexer") else
                                  (f"{mux.get('selector')}={','.join(map(str, mux.get('ids', [])))}" if mux else ""))})
-        out.append({"name": M.label(m), "id": mm.get("frame_id"), "hex": mm.get("frame_id_hex") or "",
+        net = str(mm.get("dbc") or "")
+        shown = M.label(m) if taken[M.label(m)] == 1 or not net else f"{M.label(m)} ({net})"      # same message name on two networks
+        out.append({"name": shown, "net": net, "id": mm.get("frame_id"), "hex": mm.get("frame_id_hex") or "",
                     "dlc": mm.get("dlc"), "cycle": mm.get("cycle_time_ms"), "dir": mm.get("direction") or "",
                     "senders": list(mm.get("senders") or []), "desc": str(M.nodes[m].get("rationale") or ""),
                     "attrs": {k[5:]: v for k, v in mm.items() if k.startswith("attr:")}, "signals": sigs})
     rank = {"TX": 0, "RX": 1, "": 2, "-": 3}
     out.sort(key=lambda x: (rank.get(x["dir"], 2), x["name"].lower()))
-    return {"dbc": dbc, "ecu": ecu, "messages": out}
+    return {"dbc": dbc, "ecu": ecu, "networks": len(dbcs), "messages": out}
 
 
 def _can_sig_rows(sigs: list, ecu: str, stems: dict | None = None, sig_stems: dict | None = None, msg: str = "") -> list:
@@ -1123,7 +1129,8 @@ def can_signal_note(d: dict, m: dict, g: dict, mstem: str, var_stems: dict | Non
 def can_message_note(d: dict, m: dict, stems: dict | None = None, sig_stems: dict | None = None) -> str:
     out = _fm({"type": "can_message", "tags": ["graphify/can"], "frame_id": m["id"], "direction": m["dir"], "generated": True})
     out += [f"# {m['name']}", "", f"[[_HOME]] · [[CAN]]", ""]
-    rows = [["Frame ID", f"`{m['hex']}` ({m['id']})"], ["Length (DLC)", m["dlc"]],
+    rows = ([["Network (DBC)", f"`{m['net']}`"]] if d.get("networks", 1) > 1 and m.get("net") else []) + [
+            ["Frame ID", f"`{m['hex']}` ({m['id']})"], ["Length (DLC)", m["dlc"]],
             ["Cycle time", f"{_num(m['cycle'])} ms" if m["cycle"] else "-"], ["Sender", ", ".join(m["senders"]) or "-"]]
     if m["dir"] in ("TX", "RX"):
         rows.append([f"Direction for {d['ecu']}", {"TX": "sent by the ECU", "RX": "received by the ECU"}[m["dir"]]])
@@ -1143,15 +1150,16 @@ def can_notes(d: dict, var_stems: dict | None = None, cstems: tuple | None = Non
     out = _fm({"type": "can", "tags": ["graphify/can"], "generated": True})
     nsig = sum(len(m["signals"]) for m in d["messages"])
     out += ["# CAN", "", "[[_HOME]]", "",
-            f"> [!info] {len(d['messages'])} messages · {nsig} signals from `{d['dbc']}`"
+            f"> [!info] {len(d['messages'])} messages · {nsig} signals from " + (f"{d['networks']} networks (`{d['dbc']}`)" if d.get("networks", 1) > 1 else f"`{d['dbc']}`")
             + (f" · only messages the ECU `{d['ecu']}` sends (TX) or receives (RX)" if d["ecu"] else " · whole bus") + "", ""]
     for title, key in (("Sent by the ECU (TX)", "TX"), ("Received by the ECU (RX)", "RX"), ("Other messages", "")):
         ms = [m for m in d["messages"] if (m["dir"] if m["dir"] in ("TX", "RX") else "") == key]
         if not ms:
             continue
+        multi = d.get("networks", 1) > 1
         out += [f"## {title}", ""] + _table(
-            ["Message", "Frame ID", "DLC", "Cycle [ms]", "Sender", "Signals", "Description"],
-            [[_raw(f"[[{stems[m['name']]}]]"), m["hex"], m["dlc"], _num(m["cycle"]) or "-", ", ".join(m["senders"]),
+            ["Message"] + (["Network"] if multi else []) + ["Frame ID", "DLC", "Cycle [ms]", "Sender", "Signals", "Description"],
+            [[_raw(f"[[{stems[m['name']]}]]")] + ([m.get("net") or "-"] if multi else []) + [m["hex"], m["dlc"], _num(m["cycle"]) or "-", ", ".join(m["senders"]),
               len(m["signals"]), _short(m["desc"], 80)] for m in ms])
     out += ["## My notes", "", USER_BLOCK]
     notes = {"can/CAN.md": "\n".join(out)}
