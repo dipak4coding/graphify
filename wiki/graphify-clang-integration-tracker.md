@@ -758,3 +758,7 @@ Limits: not measured on real kku module; function running several times counts a
 - User: different networks, same ECU. `dbc` accepts a file, a folder, a glob or a `;`/`,` list (`_dbc_files`); one broken file is skipped; stems made unique; `join_dbc(..., stem=)`; `dbc` metadata on every message and signal.
 - Matching: `can_map._pick` (RX rows prefer direction RX, TX the TX; then message name contained in the table row `hint`); rest stays ambiguous with `network/message` in the diagnostics. New `network` column in both CSVs; Network column / row in the CAN docs and HTML; same-named messages shown as `Name (network)`.
 - Tests +6 in `test_can_map.py` (28 total). Not verified on real DBCs.
+
+## 71. CAN TX: `SocSic_Get*` functions
+
+- Same shape as `SocSig_Best*` (`return MACRO(value, <dbc signal name>)`). `can_tx_functions` default is now `SocSig_Best*,SocSic_Get*`, matching is case-insensitive. Test +1 (29 in `test_can_map.py`).

@@ -126,7 +126,7 @@ The DBC step only creates the CAN side of the graph. The C side is added by `gra
 |---|---|---|
 | RX, table `BilSig_Data_CfgSig_ci` | comment behind the row = signal name, first member = index, getter `Sic_HolenSignale` or arrays `Sic_Data_CfgSigU8_ci` / `U16` give `{index, &variable}` | `can_signal --carried_in--> variable`, `can_mapping.csv` / `.json` |
 | RX, table `SokSig_Data_CfgSig_ci` | the comment (behind or in front) names element `k` (0, 1, 2 ...); `Sic_Data_CfgSokSigU8_ci` row with enum `k` gives `&variable` | same edge |
-| TX, `SocSig_Best*` | `return MACRO(value, <dbc signal name>)` | `can_signal --computed_by--> function`, `derived_from` source variables, constants, `can_tx_mapping.csv` |
+| TX, `SocSig_Best*`, `SocSic_Get*` | `return MACRO(value, <dbc signal name>)` | `can_signal --computed_by--> function`, `derived_from` source variables, constants, `can_tx_mapping.csv` |
 
 Name matching: exact name first, then a normalised name (case and separators ignored, `_norm`). A name that is not in the DBC, an ambiguous name, an index without a row or a row without a variable go to the diagnostics list. `graphify-out/can_scan.json` shows what was found per array.
 

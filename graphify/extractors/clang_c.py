@@ -74,7 +74,7 @@ class ClangConfig:
     dbc_node: str = "TCU"  # ECU of the DBC: only its TX/RX messages are added ("" or "*" = whole bus)
     can_table: str = "BilSig_Data_CfgSig_ci"  # array of signal config structs (first member = signal index, trailing // comment = CAN signal name)
     can_reader: str = "Sic_HolenSignale"      # function whose body calls the getters getter(index, &variable)
-    can_tx_functions: str = "SocSig_Best*"    # glob(s), comma separated: functions that end in `return MACRO(value, <dbc signal name>)`
+    can_tx_functions: str = "SocSig_Best*,SocSic_Get*"    # glob(s), comma separated, case-insensitive: functions that end in `return MACRO(value, <dbc signal name>)`
     can_maps: str = "Sic_Data_CfgSigU8_ci,Sic_Data_CfgSigU16_ci"   # glob(s): arrays of rows {<signal index>, &<variable>} for the can_table signals
     can_sok_table: str = "SokSig_Data_CfgSig_ci"   # array whose elements are numbered 0,1,2.. ; the comment in FRONT of an element = CAN signal name (values ignored)
     can_sok_offset: str = "auto"                   # enum value = position + offset: "auto" (1 when the map has no enum 0 and starts at 1), or a number
@@ -916,7 +916,7 @@ class ClangExtractor:
         the AST only has `(value)`; the label is read from the source tokens of the return statement."""
         import fnmatch
         pats = [p.strip() for p in str(self.cfg.can_tx_functions).split(",") if p.strip()]
-        if not any(fnmatch.fnmatchcase(fn.spelling, p) for p in pats):
+        if not any(fnmatch.fnmatchcase(fn.spelling.casefold(), p.casefold()) for p in pats):
             return
         K = self.K
         stack = list(fn.get_children())

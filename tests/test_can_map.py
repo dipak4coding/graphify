@@ -608,3 +608,19 @@ def test_documents_show_the_network_and_keep_same_named_messages_apart(proj, mon
     html = swdoc_html.render(swdoc_html.build_data(swdoc.build_vault({"nodes": nodes, "edges": edges}, ["."], want_notes=False), "T"))
     data = _json.loads(_re.search(r'<script id="data" type="application/json">(.*?)</script>', html, _re.S).group(1).replace("<\\/", "</"))
     assert data["can"]["nw"] == 2 and {m["nt"] for m in data["can"]["m"]} == {"a", "b"}
+
+
+def test_tx_default_patterns_cover_socsig_best_and_socsic_get_case_insensitive(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    (proj / "tx.c").write_text("#define Out(x,y) (x)\nint Raw;\nint SocSic_Get_Torque(void) { return Out(Raw, MO_Torque); }\n"
+                               "int socsic_get_speed(void) { return Out(Raw + 1, ESP_Speed); }\nint Other(void) { return Out(Raw, ESP_Mode); }\n")
+    from graphify.extractors import clang_c
+    clang_c.set_runtime_config(extractor="clang", dbc=str(proj / "t.dbc"), dbc_node="*")
+    nodes, edges = [], []
+    try:
+        clang_c.run_clang_pass([proj / "tx.c"], proj, nodes, edges)
+    finally:
+        clang_c.set_runtime_config()
+    lab = {n["id"]: n["label"] for n in nodes}
+    assert {(lab[e["source"]], lab[e["target"]]) for e in edges if e["relation"] == "computed_by"} == {
+        ("MO_Torque", "SocSic_Get_Torque()"), ("ESP_Speed", "socsic_get_speed()")}
