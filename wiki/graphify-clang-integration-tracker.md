@@ -748,3 +748,7 @@ Limits: not measured on real kku module; function running several times counts a
 - Cause: the table names are found by clang byte offsets (`extent.end.offset`), but the file was read with `Path.read_text`, which turns CRLF into LF. Every line before the element moved the offset by one character, so the comment search landed on the next line: element k got the comment of element k+1 ("mapped one line down"). Worse further down the file.
 - Fix: `read_bytes().decode("latin-1")` (no newline translation, one character per byte) in `_can_array` and the text fallback. Test with a CRLF file (reproduced before the fix: `ESP_Speed -> SokVal_Torque`).
 - Tests: 22 in `test_can_map.py`.
+
+## 69. Documentation: DBC signal extraction
+
+- `wiki/graphify-dbc-extraction.md` (also in the project as `claude/graphify-dbc-extraction.md`): parse with cantools, bit layout (`bits_of`, Intel / Motorola), TX/RX/- direction, nodes and edges, checks, link to the C mapping, limits.
