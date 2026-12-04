@@ -762,3 +762,9 @@ Limits: not measured on real kku module; function running several times counts a
 ## 71. CAN TX: `SocSic_Get*` functions
 
 - Same shape as `SocSig_Best*` (`return MACRO(value, <dbc signal name>)`). `can_tx_functions` default is now `SocSig_Best*,SocSic_Get*`, matching is case-insensitive. Test +1 (29 in `test_can_map.py`).
+
+## 72. CAN TX: automatic detection (no function names needed)
+
+- User question: why name `SocSig_Best*` / `SocSic_Get*` at all? Answer: the names were only a filter. `can_tx_auto` (default on) checks every function with the shape `return MACRO(value, IDENT);` (cheap regex on the function text first). Rules against false positives: the label must have **vanished** in the macro expansion (not in the AST of the return statement - `MAX(a, b)` keeps `b`), and at join time it must be a **DBC signal name**; other candidates are dropped silently. `can_tx_functions` stays as the trusted list (no vanish test, `not_in_dbc` rows reported). Status `+auto` in `can_tx_mapping.csv`.
+- `can_tx_auto: false` in the config switches it off. Tests: 30 in `test_can_map.py` (two older tests adjusted: they assumed the name filter).
+- Limits: label must be a bare identifier as the last argument of a macro in a `return`; assignment form (`out = MACRO(v, Sig)`) and macros with more than 2 arguments are not covered; not measured on the real module (time per function body is a regex + one AST walk of matching functions).

@@ -180,6 +180,7 @@ def join_can_tx(nodes: list, edges: list, tx: list, out_dir=None) -> dict:
     groups: dict = {}
     for t in tx:
         g = groups.setdefault((t["function"], t["label"]), {**t, "lines": [], "constants": [], "sources": []})
+        g["auto"] = bool(g.get("auto")) and bool(t.get("auto"))
         g["lines"].append(t["line"])
         if t.get("constant") is not None and t["constant"] not in g["constants"]:
             g["constants"].append(t["constant"])
@@ -193,9 +194,12 @@ def join_can_tx(nodes: list, edges: list, tx: list, out_dir=None) -> dict:
         if fn is None:
             continue
         if not cands:
-            not_in_dbc.append({"label": t["label"], "function": fn.get("label"), "at": f"{t['file']}:{t['line']}"})
+            if not t.get("auto"):                 # auto-detected candidates that are no DBC signal are just other macros
+                not_in_dbc.append({"label": t["label"], "function": fn.get("label"), "at": f"{t['file']}:{t['line']}"})
             continue
         status = ("exact" if exact else "normalized") if len(cands) == 1 else "ambiguous"
+        if t.get("auto"):
+            status += "+auto"
         srcs = [v for v in t.get("sources", []) if v in by_id]
         if not srcs and t["constants"]:
             status += "+constant"

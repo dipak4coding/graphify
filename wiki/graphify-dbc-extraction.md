@@ -126,7 +126,7 @@ The DBC step only creates the CAN side of the graph. The C side is added by `gra
 |---|---|---|
 | RX, table `BilSig_Data_CfgSig_ci` | comment behind the row = signal name, first member = index, getter `Sic_HolenSignale` or arrays `Sic_Data_CfgSigU8_ci` / `U16` give `{index, &variable}` | `can_signal --carried_in--> variable`, `can_mapping.csv` / `.json` |
 | RX, table `SokSig_Data_CfgSig_ci` | the comment (behind or in front) names element `k` (0, 1, 2 ...); `Sic_Data_CfgSokSigU8_ci` row with enum `k` gives `&variable` | same edge |
-| TX, `SocSig_Best*`, `SocSic_Get*` | `return MACRO(value, <dbc signal name>)` | `can_signal --computed_by--> function`, `derived_from` source variables, constants, `can_tx_mapping.csv` |
+| TX, any function | `return MACRO(value, <dbc signal name>)`: the macro drops its 2nd argument, so the AST has only `(value)`; the label is read from the source tokens. **Automatic** (`can_tx_auto`, default on): every function is checked; a label counts when it is not in the AST of the return (it vanished in the expansion) **and** it is a DBC signal name. Functions named in `can_tx_functions` (`SocSig_Best*,SocSic_Get*`) are trusted without the first test and also reported when the label is not in the DBC. | `can_signal --computed_by--> function`, `derived_from` source variables, constants, `can_tx_mapping.csv` (status `exact+auto` for the automatic ones) |
 
 Name matching: exact name first, then a normalised name (case and separators ignored, `_norm`). A name that is not in the DBC, an ambiguous name, an index without a row or a row without a variable go to the diagnostics list. `graphify-out/can_scan.json` shows what was found per array.
 

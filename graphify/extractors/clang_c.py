@@ -93,6 +93,7 @@ class ClangConfig:
     append_args: list = field(default_factory=list)  # always appended, e.g. ["-DTRICORE=1", "--target=arm-none-eabi"]
     extractor: str = "both"  # treesitter | clang | both  (clang = replace tree-sitter's C output)
     header_declarations: bool = True  # also add `extern` variables / function prototypes declared in headers (file --contains--> symbol)
+    can_tx_auto: bool = True      # also look at ALL other functions: `return MACRO(value, <dbc signal name>)` where the label vanished in the macro expansion
     data_flow: bool = True  # derived_from edges (variable -> variable it is computed from), call argument variables, indirect_call edges (function pointers)
     parse_comments: bool = False  # INACTIVE by default: also split function comments into summary/comment/comment_params/comment_returns (the raw `doxygen` text is always stored)
     debug: bool = False  # verbose log to stderr + graphify-out/clang_debug.log + clang_report.json
@@ -116,7 +117,7 @@ def set_runtime_config(**kwargs) -> None:
 
 def _config_from_dict(data: dict, base_dir: Path) -> ClangConfig:
     cfg = ClangConfig(base_dir=str(base_dir))
-    for key in ("enabled", "compile_commands", "libclang", "a2l", "dbc", "dbc_node", "can_table", "can_reader", "can_sok_table", "can_sok_map", "can_sok_comment", "can_sok_offset", "can_tx_functions", "can_maps", "par", "par_name", "debug", "header_declarations", "parse_comments", "data_flow"):
+    for key in ("enabled", "compile_commands", "libclang", "a2l", "dbc", "dbc_node", "can_table", "can_reader", "can_sok_table", "can_sok_map", "can_sok_comment", "can_sok_offset", "can_tx_functions", "can_tx_auto", "can_maps", "par", "par_name", "debug", "header_declarations", "parse_comments", "data_flow"):
         if key in data:
             setattr(cfg, key, data[key])
     if "extractor" in data:
@@ -142,7 +143,7 @@ def _override() -> dict:
 
 def _apply_override(cfg: ClangConfig, ov: dict) -> ClangConfig:
     """CLI/env wins over the config file; absolute paths from the CLI need no base_dir."""
-    for key in ("compile_commands", "libclang", "a2l", "dbc", "dbc_node", "can_table", "can_reader", "can_sok_table", "can_sok_map", "can_sok_comment", "can_sok_offset", "can_tx_functions", "can_maps", "par", "par_name", "extractor", "debug"):
+    for key in ("compile_commands", "libclang", "a2l", "dbc", "dbc_node", "can_table", "can_reader", "can_sok_table", "can_sok_map", "can_sok_comment", "can_sok_offset", "can_tx_functions", "can_tx_auto", "can_maps", "par", "par_name", "extractor", "debug"):
         if key in ov:
             setattr(cfg, key, ov[key])
     if "enabled" in ov:
@@ -912,12 +913,20 @@ class ClangExtractor:
             self._can_sok_text_fallback(tu, sfile, plain)
 
     def _can_tx_scan(self, fn, func_id, sfile: str) -> None:
-        """`return MACRO(value, can_label);` in a function matching can_tx_functions. The macro drops its 2nd argument, so
-        the AST only has `(value)`; the label is read from the source tokens of the return statement."""
+        """`return MACRO(value, can_label);` The macro drops its 2nd argument, so the AST only has `(value)`; the label is read
+        from the source tokens of the return statement. Functions matching can_tx_functions are trusted. With can_tx_auto every
+        other function is checked too, but only a label that vanished in the expansion counts (it is not in the AST of the
+        return), and later only a label that is a DBC signal name is kept - so no function names are needed."""
         import fnmatch
         pats = [p.strip() for p in str(self.cfg.can_tx_functions).split(",") if p.strip()]
-        if not any(fnmatch.fnmatchcase(fn.spelling.casefold(), p.casefold()) for p in pats):
-            return
+        trusted = any(fnmatch.fnmatchcase(fn.spelling.casefold(), p.casefold()) for p in pats)
+        if not trusted:
+            if not self.cfg.can_tx_auto:
+                return
+            src = self._src_text(sfile)
+            body = src[fn.extent.start.offset:fn.extent.end.offset]
+            if not _TX_SHAPE.search(body):
+                return
         K = self.K
         stack = list(fn.get_children())
         while stack:
@@ -947,9 +956,32 @@ class ClangExtractor:
             if len(args) != 2 or len(args[1]) != 1:
                 continue
             label = args[1][0].strip('"')
-            if label and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", label):
-                self.can_tx.append({"function": func_id, "label": label, "macro": toks[1], "line": c.location.line,
-                                    "file": self.sf(sfile), "sources": [], "constant": self._tx_constant(c, args[0])})
+            if not (label and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", label)):
+                continue
+            if not trusted:
+                if args[1][0].startswith('"') or label in self._names_in(c):
+                    continue                                   # label still in the AST: a normal variable / function, not a vanished label
+            self.can_tx.append({"function": func_id, "label": label, "macro": toks[1], "line": c.location.line,
+                                "file": self.sf(sfile), "sources": [], "constant": self._tx_constant(c, args[0]), "auto": not trusted})
+
+    def _src_text(self, sfile: str) -> str:
+        cache = self.__dict__.setdefault("_src_cache", {})
+        if sfile not in cache:
+            try:
+                cache[sfile] = Path(sfile).read_bytes().decode("latin-1")
+            except OSError:
+                cache[sfile] = ""
+        return cache[sfile]
+
+    def _names_in(self, cur) -> set:
+        """Names of everything the AST of this cursor refers to (variables, functions, enum constants, members)."""
+        out, stack = set(), [cur]
+        while stack:
+            c = stack.pop()
+            if c.kind in (self.K.DECL_REF_EXPR, self.K.MEMBER_REF_EXPR, self.K.CALL_EXPR) and c.spelling:
+                out.add(c.spelling)
+            stack.extend(c.get_children())
+        return out
 
     def _tx_constant(self, ret, value_toks):
         """The value argument when it is a constant scalar (no variable, no call in it): `5`, `0x10`, `SOME_ENUM`, `-1`, `1.5f`.
@@ -2440,6 +2472,9 @@ def _apply_sok_offset(ex, cfg) -> None:
     ex.sok_offset = {"value": off, "mode": mode, "reason": why}
     if off:
         print(f"[graphify] CAN scan: SokSig enum = position + {off} ({why})", file=sys.stderr)
+
+
+_TX_SHAPE = re.compile(r"\breturn\s+[A-Za-z_]\w*\s*\([^;]*,\s*[A-Za-z_]\w*\s*\)\s*;")
 
 
 def _can_scan_report(ex, cfg, root) -> None:

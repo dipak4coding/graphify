@@ -249,7 +249,8 @@ def test_tx_return_macro_links_signal_function_and_sources(proj, monkeypatch):
         clang_c.set_runtime_config()
     lab = {n["id"]: n["label"] for n in nodes}
     rel = lambda r: {(lab[e["source"]], lab[e["target"]]) for e in edges if e["relation"] == r and e["source"] in lab and e["target"] in lab}
-    assert rel("computed_by") == {("MO_Torque", "SocSig_BestTorque()"), ("ESP_Speed", "SocSig_BestSpeed()"), ("ESP_Mode", "SocSig_BestConst()")}
+    assert rel("computed_by") == {("MO_Torque", "SocSig_BestTorque()"), ("ESP_Speed", "SocSig_BestSpeed()"), ("ESP_Mode", "SocSig_BestConst()"),
+                                  ("ESP_Mode", "NotMatching()")}      # found by the automatic detection (no name needed)
     d = {x for x in rel("derived_from") if x[0] in ("MO_Torque", "ESP_Speed")}
     assert d == {("MO_Torque", "Soc_Raw"), ("MO_Torque", "Soc_Cal"), ("ESP_Speed", "Soc_Raw")}   # local t and the helper are followed
     csv = next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig").splitlines()
@@ -261,7 +262,7 @@ def test_tx_function_pattern_is_configurable(proj, monkeypatch):
     monkeypatch.chdir(proj)
     (proj / "tx.c").write_text(TX_C)
     from graphify.extractors import clang_c
-    clang_c.set_runtime_config(extractor="clang", dbc=str(proj / "t.dbc"), dbc_node="*", can_tx_functions="NotMatching")
+    clang_c.set_runtime_config(extractor="clang", dbc=str(proj / "t.dbc"), dbc_node="*", can_tx_functions="NotMatching", can_tx_auto=False)
     nodes, edges = [], []
     try:
         clang_c.run_clang_pass([proj / "tx.c"], proj, nodes, edges)
@@ -623,4 +624,37 @@ def test_tx_default_patterns_cover_socsig_best_and_socsic_get_case_insensitive(p
         clang_c.set_runtime_config()
     lab = {n["id"]: n["label"] for n in nodes}
     assert {(lab[e["source"]], lab[e["target"]]) for e in edges if e["relation"] == "computed_by"} == {
-        ("MO_Torque", "SocSic_Get_Torque()"), ("ESP_Speed", "socsic_get_speed()")}
+        ("MO_Torque", "SocSic_Get_Torque()"), ("ESP_Speed", "socsic_get_speed()"),
+        ("ESP_Mode", "Other()")}      # "Other" has no trusted name: found by the automatic detection
+
+
+AUTO_C = """#define Out(x,y) (x)
+#define MAX2(a,b) ((a) > (b) ? (a) : (b))
+int Raw, Other, ESP_Mode_Var;
+int Calc_Anything(void) { return Out(Raw * 2, MO_Torque); }
+int Another_Name(void) { return Out(7, ESP_Speed); }
+int Not_Can(void) { return MAX2(Raw, Other); }
+int Same_Name_Var(void) { int ESP_Mode = 1; return MAX2(Raw, ESP_Mode); }
+int Unknown_Label(void) { return Out(Raw, Not_A_Dbc_Signal); }
+"""
+
+
+def _run_auto(proj, **kw):
+    from graphify.extractors import clang_c
+    (proj / "tx.c").write_text(AUTO_C)
+    clang_c.set_runtime_config(extractor="clang", dbc=str(proj / "t.dbc"), dbc_node="*", **kw)
+    nodes, edges = [], []
+    try:
+        clang_c.run_clang_pass([proj / "tx.c"], proj, nodes, edges)
+    finally:
+        clang_c.set_runtime_config()
+    lab = {n["id"]: n["label"] for n in nodes}
+    return {(lab[e["source"]], lab[e["target"]]) for e in edges if e["relation"] == "computed_by"}
+
+
+def test_tx_is_found_in_any_function_when_the_label_vanished_and_is_a_dbc_signal(proj, monkeypatch):
+    monkeypatch.chdir(proj)
+    assert _run_auto(proj) == {("MO_Torque", "Calc_Anything()"), ("ESP_Speed", "Another_Name()")}
+    csv = next(proj.glob("**/can_tx_mapping.csv")).read_text(encoding="utf-8-sig")
+    assert "exact+auto" in csv and "Not_A_Dbc_Signal" not in csv and "Not_Can" not in csv        # no noise rows
+    assert _run_auto(proj, can_tx_auto=False) == set()                                            # the automatic part can be switched off
